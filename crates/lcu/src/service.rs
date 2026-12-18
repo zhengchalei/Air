@@ -206,6 +206,7 @@ fn run_loop(events: &Sender<Snapshot>, commands: &Receiver<ServiceCmd>, internal
                             &mut last_history_fetch,
                             &mut injected_match,
                             &last_roster_puuids,
+                            &cached_platform,
                         ) {
                             Ok((mut summoner, phase)) => {
                                 is_live = true;
@@ -329,7 +330,7 @@ fn run_loop(events: &Sender<Snapshot>, commands: &Receiver<ServiceCmd>, internal
                                 let live_game = if live_phase {
                                     match client.live_roster(&phase, &summoner.puuid) {
                                         Ok(mut game) => {
-                                            live_retry = enrich_live_game(&client, &mut game, &mut live_cache);
+                                            live_retry = enrich_live_game(&client, &mut game, &mut live_cache, &cached_platform);
                                             Some(game)
                                         }
                                         Err(error) => {
@@ -673,6 +674,7 @@ fn fetch_live_player(
     summoner_id: i64,
     champion_id: i64,
     previous: Option<LivePlayerCache>,
+    sgp: Option<(&crate::sgp::SgpClient, &'static crate::sgp::SgpServer)>,
 ) -> LivePlayerCache {
     let started = Instant::now();
     let mut entry = previous.unwrap_or_default();
@@ -713,7 +715,7 @@ fn fetch_live_player(
             Ok(ranked) => entry.ranked = ranked,
             Err(error) => errors.push(format!("段位: {error}")),
         }
-        match retry_lookup(|| client.recent_matches(&profile_puuid, 10)) {
+        match recent_matches_best(client, &profile_puuid, 10, sgp) {
             Ok(matches) => entry.matches = matches,
             Err(error) => errors.push(format!("近期战绩: {error}")),
         }
@@ -782,12 +784,48 @@ fn fetch_live_player(
     entry
 }
 
+/// Recent matches for a live-roster player. SGP is preferred because the local
+/// LCU match-history cache for other players is often nearly empty after a game
+/// (it can return just 1 game); LCU is the fallback when SGP is unavailable.
+fn recent_matches_best(
+    client: &LcuClient,
+    puuid: &str,
+    count: u32,
+    sgp: Option<(&crate::sgp::SgpClient, &'static crate::sgp::SgpServer)>,
+) -> Result<Vec<MatchSummary>, crate::client::LcuError> {
+    if let Some((sgp, server)) = sgp {
+        match sgp.match_history(server, puuid, 0, count) {
+            Ok(mut history) if !history.matches.is_empty() => {
+                for m in &mut history.matches {
+                    if let Some(name) = client.champion_name(m.champion_id) {
+                        if !name.trim().is_empty() {
+                            m.champion = name;
+                        }
+                    }
+                }
+                return Ok(history.matches);
+            }
+            Ok(_) => {}
+            Err(error) => log::debug!("[对局查询] SGP 近期战绩读取失败，回退 LCU：{error}"),
+        }
+    }
+    client.recent_matches(puuid, count)
+}
+
 /// Fill each visible roster player with profile, ranked standing and recent
 /// matches. Lookups run concurrently (a shared 4-worker pool) and failures are
 /// retried with backoff instead of being cached as empty forever. Returns true
 /// while any visible player still needs a retry, so the service loop can wake
 /// sooner than its 20-second idle poll.
-fn enrich_live_game(client: &LcuClient, game: &mut LiveGameInfo, cache: &mut HashMap<String, LivePlayerCache>) -> bool {
+fn enrich_live_game(
+    client: &LcuClient,
+    game: &mut LiveGameInfo,
+    cache: &mut HashMap<String, LivePlayerCache>,
+    platform: &str,
+) -> bool {
+    let sgp_server = crate::sgp::server_for_platform(platform);
+    let sgp_client = crate::sgp::SgpClient::from_lcu(client).ok();
+    let sgp = sgp_client.as_ref().zip(sgp_server);
     let now = Instant::now();
     let mut jobs: Vec<(String, String, i64, i64, Option<LivePlayerCache>)> = Vec::new();
     for player in game.my_team.iter().chain(game.enemy_team.iter()) {
@@ -827,7 +865,7 @@ fn enrich_live_game(client: &LcuClient, game: &mut LiveGameInfo, cache: &mut Has
                     let Some((key, puuid, summoner_id, champion_id, previous)) = job else {
                         break;
                     };
-                    let entry = fetch_live_player(client, &puuid, summoner_id, champion_id, previous);
+                    let entry = fetch_live_player(client, &puuid, summoner_id, champion_id, previous, sgp);
                     if let Ok(mut guard) = results.lock() {
                         guard.push((key, entry));
                     }
@@ -923,8 +961,14 @@ fn read_live(
     last_history_fetch: &mut Option<std::time::Instant>,
     injected_match: &mut Option<MatchSummary>,
     roster_puuids: &[String],
+    platform: &str,
 ) -> Result<(Summoner, String), String> {
     let summoner = client.current_summoner().map_err(|e| e.to_string())?;
+    let platform = if platform.trim().is_empty() {
+        client.platform_id().unwrap_or_default()
+    } else {
+        platform.to_owned()
+    };
     let phase = client.gameflow_phase().unwrap_or_else(|_| "None".to_owned());
     let new_account = *cached_puuid != summoner.puuid;
     let phase_changed = phase_needs_history_refresh(last_phase, &phase);
@@ -1026,7 +1070,14 @@ fn read_live(
             cached_ranked.clear();
         }
         let started = std::time::Instant::now();
-        match client.recent_matches(&summoner.puuid, 30) {
+        let sgp_server = crate::sgp::server_for_platform(&platform);
+        let sgp_client = if sgp_server.is_some() {
+            crate::sgp::SgpClient::from_lcu(client).ok()
+        } else {
+            None
+        };
+        let sgp = sgp_client.as_ref().zip(sgp_server);
+        match recent_matches_best(client, &summoner.puuid, 30, sgp) {
             Ok(mut fresh) => {
                 // Keep the injected row on top until the official list includes
                 // it; then drop the synthetic copy.
