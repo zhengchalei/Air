@@ -7987,6 +7987,9 @@ impl AppView {
                 p.multi_kill_label()
                     .map(|label| badge(label, theme.danger(), with_alpha(theme.danger, 0.14))),
             );
+        let position_badge = p
+            .position_label()
+            .map(|label| badge(label, theme.text_muted(), with_alpha(theme.text, 0.07)));
         let rank_sub = p.rank.as_ref().filter(|r| r.is_ranked()).map(|rank| self.rank_chip(rank, 15., 10.));
         let main_row = div()
             .flex()
@@ -8008,6 +8011,7 @@ impl AppView {
                             .flex_row()
                             .items_center()
                             .gap(px(5.))
+                            .children(position_badge)
                             .child(div().text_size(px(11.)).text_color(theme.text_subtle()).child(p.champion.clone()))
                             .children(rank_sub),
                     ),

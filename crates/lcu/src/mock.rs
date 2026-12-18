@@ -347,6 +347,12 @@ pub fn demo_detail_for(game_id: i64, owner_puuid: &str) -> Option<MatchDetail> {
                            cs: u32| {
         let summoner = demo_summoner_at(roster_index);
         let slot = (participant_id - 1) as usize;
+        let team_slot = if team_id == 100 { participant_id.saturating_sub(1) } else { participant_id.saturating_sub(6) } as usize;
+        let team_position = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
+            .get(team_slot % 5)
+            .copied()
+            .unwrap_or("")
+            .to_owned();
         let (spell1, spell2) = demo_spells(slot);
         let gold = 7_500 + cs * 13 + kills * 320 + assists * 90;
         let damage = 11_000 + kills * 2_400 + assists * 420 + (slot as u32 % 4) * 1_300;
@@ -384,6 +390,7 @@ pub fn demo_detail_for(game_id: i64, owner_puuid: &str) -> Option<MatchDetail> {
             level: 11 + ((slot as u32 + game_id as u32) % 8),
             spell1,
             spell2,
+            team_position,
             items: demo_items(slot),
             gold,
             damage,

@@ -268,12 +268,27 @@ pub struct MatchPlayer {
     /// 海克斯大乱斗 augment ids in pick order (`playerAugment1..6`, zeros dropped).
     #[serde(default)]
     pub augments: Vec<u32>,
+    /// Lane position reported by the client (TOP / JUNGLE / MIDDLE / BOTTOM / UTILITY).
+    #[serde(default)]
+    pub team_position: String,
     /// Best-known rank of this player (solo queue preferred, otherwise flex).
     #[serde(default)]
     pub rank: Option<PlayerRank>,
 }
 
 impl MatchPlayer {
+    /// Chinese lane label for the client's team position.
+    pub fn position_label(&self) -> Option<&'static str> {
+        match self.team_position.trim().to_ascii_uppercase().as_str() {
+            "TOP" => Some("上单"),
+            "JUNGLE" => Some("打野"),
+            "MIDDLE" | "MID" => Some("中单"),
+            "BOTTOM" | "BOT" => Some("下路"),
+            "UTILITY" | "SUPPORT" => Some("辅助"),
+            _ => None,
+        }
+    }
+
     pub fn kda(&self) -> f32 {
         let numerator = self.kills.saturating_add(self.assists);
         numerator as f32 / self.deaths.max(1) as f32
@@ -1356,6 +1371,10 @@ struct RawParticipant {
     #[serde(default)]
     spell2_id: u32,
     #[serde(default)]
+    team_position: String,
+    #[serde(default)]
+    individual_position: String,
+    #[serde(default)]
     stats: RawStats,
 }
 
@@ -1632,6 +1651,11 @@ pub fn parse_match_detail(body: &str, puuid: &str) -> Result<MatchDetail, serde_
                 level: stats.champ_level,
                 spell1: participant.spell1_id,
                 spell2: participant.spell2_id,
+                team_position: if participant.team_position.trim().is_empty() {
+                    participant.individual_position.trim().to_owned()
+                } else {
+                    participant.team_position.trim().to_owned()
+                },
                 items: [
                     stats.item0, stats.item1, stats.item2, stats.item3, stats.item4, stats.item5, stats.item6,
                 ],

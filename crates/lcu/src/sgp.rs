@@ -356,6 +356,10 @@ struct RawSgpParticipant {
     #[serde(default)]
     vision_score: u32,
     #[serde(default)]
+    team_position: String,
+    #[serde(default)]
+    individual_position: String,
+    #[serde(default)]
     player_augment1: u32,
     #[serde(default)]
     player_augment2: u32,
@@ -585,6 +589,11 @@ pub fn parse_sgp_game_detail(body: &str, owner_puuid: &str) -> Result<MatchDetai
             level: p.champ_level,
             spell1: p.spell1_id,
             spell2: p.spell2_id,
+            team_position: if p.team_position.trim().is_empty() {
+                p.individual_position.trim().to_owned()
+            } else {
+                p.team_position.trim().to_owned()
+            },
             items: p.items(),
             gold: p.gold_earned,
             damage: p.total_damage_dealt_to_champions,
