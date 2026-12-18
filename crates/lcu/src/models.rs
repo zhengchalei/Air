@@ -907,6 +907,40 @@ impl ReadyCheckInfo {
     }
 }
 
+/// One eligible player in the post-game honor ballot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HonorCandidate {
+    #[serde(default)]
+    pub puuid: String,
+    #[serde(default)]
+    pub summoner_id: i64,
+    #[serde(default)]
+    pub bot_player: bool,
+}
+
+/// Votes available in the post-game honor ballot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HonorVotePool {
+    #[serde(default)]
+    pub votes: u32,
+}
+
+/// Post-game honor ballot: GET /lol-honor-v2/v1/ballot/.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HonorBallot {
+    #[serde(default)]
+    pub game_id: i64,
+    #[serde(default)]
+    pub eligible_allies: Vec<HonorCandidate>,
+    #[serde(default)]
+    pub eligible_opponents: Vec<HonorCandidate>,
+    #[serde(default)]
+    pub vote_pool: HonorVotePool,
+}
+
 /// Queue id → the short Chinese name shown beside a match.
 pub fn queue_label(queue_id: u32, game_mode: &str) -> String {
     // Game mode decides first: Tencent's 海克斯大乱斗 runs in gameMode KIWI

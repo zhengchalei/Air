@@ -24,7 +24,8 @@ pub use client::{LcuClient, LcuError, custom_lobby_body};
 pub use discovery::{ClientInfo, DiscoverFailure, DiscoverySource};
 pub use models::{
     AugmentInfo, BenchChampion, ChampSelectInfo, ChampSelectLive, ChampSelectSlot, ChampionChoice, ClaimOption, ClaimOutcome,
-    ClaimOverview, ClaimableReward, ItemInfo, LiveGameInfo, LivePlayer, MatchDetail, MatchPlayer, MatchSummary, MatchTeam,
+    ClaimOverview, ClaimableReward, HonorBallot, HonorCandidate, HonorVotePool, ItemInfo, LiveGameInfo, LivePlayer,
+    MatchDetail, MatchPlayer, MatchSummary, MatchTeam,
     PlayerRank, RankedEntry, ReadyCheckInfo, ReplayMetadata, SkinOption, SpellInfo, Summoner, Teammate,
     is_apex_tier, parse_match_detail, parse_matches, parse_ranked_stats, phase_label, queue_label, tier_label,
     unranked_queue_entries,

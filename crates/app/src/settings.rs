@@ -33,6 +33,9 @@ pub struct Settings {
     /// Automatically accept a ready check (auto-accept).
     #[serde(default)]
     pub auto_accept: bool,
+    /// Automatically honor teammates after a finished game (KDA order).
+    #[serde(default = "default_true")]
+    pub auto_honor: bool,
     /// Closing the window hides Air to the notification area instead of quitting.
     #[serde(default = "default_true")]
     pub tray_on_close: bool,
@@ -58,6 +61,7 @@ impl Default for Settings {
             version: CURRENT_VERSION,
             theme: None,
             auto_accept: false,
+            auto_honor: true,
             tray_on_close: true,
             mini_window: true,
             recent_players: Vec::new(),
@@ -167,6 +171,7 @@ mod tests {
             version: 0,
             theme: Some("starlight".into()),
             auto_accept: false,
+            auto_honor: true,
             tray_on_close: true,
             mini_window: true,
             recent_players: Vec::new(),

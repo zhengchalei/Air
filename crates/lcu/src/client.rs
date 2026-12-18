@@ -10,7 +10,8 @@ use serde::de::DeserializeOwned;
 use crate::discovery::ClientInfo;
 use crate::models::{
     AugmentInfo, BenchChampion, ChampSelectInfo, ChampSelectLive, ChampSelectSlot, ChampionChoice, ClaimOption,
-    ClaimOutcome, ClaimOverview, ClaimableReward, LiveGameInfo, LivePlayer, MatchDetail, MatchSummary, RankedEntry,
+    ClaimOutcome, ClaimOverview, ClaimableReward, HonorBallot, LiveGameInfo, LivePlayer, MatchDetail, MatchSummary,
+    RankedEntry,
     ReadyCheckInfo, ReplayMetadata, SkinOption, Summoner, Teammate, parse_match_detail, parse_matches, parse_ranked_stats, queue_label,
 };
 
@@ -343,6 +344,25 @@ impl LcuClient {
             return Err(LcuError::InvalidInfo("召唤师 ID 无效".into()));
         }
         self.get_json(&format!("/lol-summoner/v1/summoners/{summoner_id}"))
+    }
+
+    /// Post-game honor ballot: GET /lol-honor-v2/v1/ballot/.
+    pub fn honor_ballot(&self) -> Result<HonorBallot, LcuError> {
+        self.get_json("/lol-honor-v2/v1/ballot/")
+    }
+
+    /// Give one honor vote (HEART) to a teammate: POST /lol-honor/v1/honor.
+    pub fn honor_player(&self, puuid: &str) -> Result<(), LcuError> {
+        let body = serde_json::json!({
+            "honorType": "HEART",
+            "recipientPuuid": puuid.trim(),
+        });
+        self.post_json("/lol-honor/v1/honor", &body)
+    }
+
+    /// Submit / finish the honor ballot: POST /lol-honor/v1/ballot.
+    pub fn complete_honor_ballot(&self) -> Result<(), LcuError> {
+        self.post_empty("/lol-honor/v1/ballot")
     }
 
     /// Resolve an exact Riot ID through the LCU:

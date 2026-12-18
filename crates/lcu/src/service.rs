@@ -18,8 +18,8 @@ use crate::discovery::{self, ClientInfo};
 #[cfg(test)]
 use crate::mock;
 use crate::models::{
-    ChampSelectInfo, ChampSelectLive, LiveGameInfo, MatchSummary, RankedEntry, ReadyCheckInfo, Summoner,
-    phase_label, unranked_queue_entries,
+    ChampSelectInfo, ChampSelectLive, HonorBallot, HonorCandidate, LiveGameInfo, MatchSummary, RankedEntry,
+    ReadyCheckInfo, Summoner, phase_label, unranked_queue_entries,
 };
 use crate::ws::{self, WsEvent, WsEventKind};
 
@@ -105,6 +105,8 @@ pub enum ServiceCmd {
     RefreshNow,
     /// Turn automatic ready-check acceptance on or off.
     SetAutoAccept(bool),
+    /// Turn automatic post-game honor on or off.
+    SetAutoHonor(bool),
     /// Internal: an event from the LCU WebSocket listener.
     WsEvent(WsEvent),
 }
@@ -140,6 +142,8 @@ fn run_loop(events: &Sender<Snapshot>, commands: &Receiver<ServiceCmd>, internal
     let mut platform_owner = String::new();
     let mut ticks_since_matches = 0_u32;
     let mut auto_accept = false;
+    let mut auto_honor = false;
+    let mut honor_handled_game = 0_i64;
     let mut ready_check_done = false;
     let mut action_note = String::new();
     let mut ws_state: Option<WsState> = None;
@@ -166,6 +170,7 @@ fn run_loop(events: &Sender<Snapshot>, commands: &Receiver<ServiceCmd>, internal
         icon_tick = icon_tick.wrapping_add(1);
         let mut is_live = false;
         let mut live_retry = false;
+        let mut honor_retry = false;
         // Why this pass has no live data; None means "no client seen at all".
         let mut offline_note: Option<String> = None;
 
@@ -230,6 +235,42 @@ fn run_loop(events: &Sender<Snapshot>, commands: &Receiver<ServiceCmd>, internal
                                     ready_check_done = false;
                                     None
                                 };
+
+                                // Auto-honor after a finished game: honor teammates by KDA
+                                // once the client publishes the post-game ballot.
+                                let honor_phase = matches!(
+                                    phase.as_str(),
+                                    "WaitingForStats" | "PreEndOfGame" | "EndOfGame"
+                                );
+                                if auto_honor && (honor_phase || history_retry_left > 0) {
+                                    match client.honor_ballot() {
+                                        Ok(ballot) if ballot.game_id > 0 && ballot.game_id != honor_handled_game => {
+                                            let game_id = ballot.game_id;
+                                            match auto_honor_ballot(&client, &ballot, &cached_platform) {
+                                                Ok(summary) => {
+                                                    log::info!("[自动点赞] 对局 {game_id} 完成：{summary}");
+                                                    honor_handled_game = game_id;
+                                                }
+                                                Err(error) => {
+                                                    log::warn!("[自动点赞] 对局 {game_id} 失败：{error}");
+                                                    honor_retry = honor_phase;
+                                                }
+                                            }
+                                        }
+                                        Ok(ballot) if ballot.game_id > 0 && ballot.game_id == honor_handled_game => {}
+                                        Ok(_) => {
+                                            if honor_phase {
+                                                honor_retry = true;
+                                            }
+                                        }
+                                        Err(error) => {
+                                            log::debug!("[自动点赞] 读取点赞选票失败：{error}");
+                                            if honor_phase {
+                                                honor_retry = true;
+                                            }
+                                        }
+                                    }
+                                }
 
                                 // Champion-select data: the lightweight live state (bench,
                                 // rerolls, skins, phase) is fetched on every pass so the mini
@@ -398,7 +439,7 @@ fn run_loop(events: &Sender<Snapshot>, commands: &Receiver<ServiceCmd>, internal
         }
 
         // Event-driven while the WebSocket is up; slow safety poll otherwise.
-        let wait = if is_live && (history_retry_left > 0 || !ws_connected || live_retry) {
+        let wait = if is_live && (history_retry_left > 0 || !ws_connected || live_retry || honor_retry) {
             Duration::from_secs(2)
         } else if is_live {
             Duration::from_secs(20)
@@ -420,6 +461,9 @@ fn run_loop(events: &Sender<Snapshot>, commands: &Receiver<ServiceCmd>, internal
                     ready_check_done = false;
                 }
             }
+            Ok(ServiceCmd::SetAutoHonor(enabled)) => {
+                auto_honor = enabled;
+            }
             Ok(ServiceCmd::WsEvent(event)) => {
                 let current = ws_state.as_ref().is_some_and(|state| state.generation == event.generation);
                 if current {
@@ -439,6 +483,82 @@ fn run_loop(events: &Sender<Snapshot>, commands: &Receiver<ServiceCmd>, internal
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+}
+
+/// Honor teammates from the post-game ballot: spend every available vote on
+/// non-bot allies sorted by KDA (kills + assists / deaths) high to low.
+fn auto_honor_ballot(client: &LcuClient, ballot: &HonorBallot, platform: &str) -> Result<String, String> {
+    let votes = ballot.vote_pool.votes;
+    if votes == 0 {
+        return Ok("当前没有可用票数".to_owned());
+    }
+    let allies: Vec<&HonorCandidate> = ballot
+        .eligible_allies
+        .iter()
+        .filter(|candidate| !candidate.bot_player && !candidate.puuid.trim().is_empty())
+        .collect();
+    if allies.is_empty() {
+        client
+            .complete_honor_ballot()
+            .map_err(|error| format!("提交点赞选票失败：{error}"))?;
+        return Ok("没有可点赞的队友".to_owned());
+    }
+    let stats = honor_kda_map(client, ballot.game_id, platform);
+    let mut ranked: Vec<(usize, f32, String, &HonorCandidate)> = allies
+        .into_iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            let key = candidate.puuid.trim().to_ascii_lowercase();
+            let (kda, name) = stats.get(&key).cloned().unwrap_or_else(|| (0.0, String::new()));
+            (index, kda, name, candidate)
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let picked: Vec<(usize, f32, String, &HonorCandidate)> = ranked.into_iter().take(votes as usize).collect();
+    let mut labels: Vec<String> = Vec::new();
+    for (_, kda, name, candidate) in &picked {
+        client
+            .honor_player(&candidate.puuid)
+            .map_err(|error| format!("给 {} 点赞失败：{error}", honor_label(name, &candidate.puuid)))?;
+        labels.push(format!("{}（KDA {:.2}）", honor_label(name, &candidate.puuid), kda));
+    }
+    client
+        .complete_honor_ballot()
+        .map_err(|error| format!("提交点赞选票失败：{error}"))?;
+    Ok(format!("票数 {votes}，已点赞 {} 人：{}", labels.len(), labels.join("、")))
+}
+
+fn honor_label(name: &str, puuid: &str) -> String {
+    let name = name.trim();
+    if !name.is_empty() {
+        return name.to_owned();
+    }
+    puuid.chars().take(8).collect()
+}
+
+/// KDA lookup for honor candidates: LCU match detail first, SGP fallback.
+fn honor_kda_map(client: &LcuClient, game_id: i64, platform: &str) -> HashMap<String, (f32, String)> {
+    let detail = client.match_detail(game_id, "").ok().or_else(|| {
+        let server = crate::sgp::server_for_platform(platform)?;
+        let sgp = crate::sgp::SgpClient::from_lcu(client).ok()?;
+        sgp.game_detail(server, game_id, "").ok()
+    });
+    let mut map = HashMap::new();
+    if let Some(detail) = detail {
+        for player in &detail.players {
+            let key = player.puuid.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            let kda = (player.kills + player.assists) as f32 / player.deaths.max(1) as f32;
+            map.entry(key).or_insert((kda, player.name.clone()));
+        }
+    }
+    map
 }
 
 /// Generations only need to be unique inside this process; the worker keeps

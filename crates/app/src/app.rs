@@ -1942,6 +1942,7 @@ impl AppView {
         let (cmd_tx, cmd_rx) = flume::unbounded::<ServiceCmd>();
         let worker = air_lcu::spawn_service(snapshot_tx, cmd_rx, cmd_tx.clone());
         let _ = cmd_tx.send(ServiceCmd::SetAutoAccept(settings.auto_accept));
+        let _ = cmd_tx.send(ServiceCmd::SetAutoHonor(settings.auto_honor));
 
         // Opening a window needs the app to be free; defer it until this entity
         // has been returned to the app.
@@ -2753,6 +2754,13 @@ impl AppView {
     fn toggle_auto_accept(&mut self, cx: &mut Context<Self>) {
         let next = !self.settings.auto_accept;
         self.set_auto_accept(next, cx);
+    }
+
+    fn toggle_auto_honor(&mut self, cx: &mut Context<Self>) {
+        self.settings.auto_honor = !self.settings.auto_honor;
+        crate::settings::save(&self.settings);
+        let _ = self.cmd_tx.send(ServiceCmd::SetAutoHonor(self.settings.auto_honor));
+        cx.notify();
     }
 
     fn toggle_tray_on_close(&mut self, cx: &mut Context<Self>) {
@@ -11301,6 +11309,41 @@ impl AppView {
                     .child(ui::toggle(&theme, "toggle-auto-accept", self.settings.auto_accept).on_click(cx.listener(
                         |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                             this.toggle_auto_accept(cx);
+                        },
+                    ))),
+            )
+            .child(ui::divider(&theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text())
+                                    .child("自动点赞队友"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme.text_subtle())
+                                    .line_height(px(17.))
+                                    .child("对局结束后自动给队友点赞：按 KDA（击杀 + 助攻 / 死亡）从高到低用尽票数，跳过机器人玩家；默认开启。"),
+                            ),
+                    )
+                    .child(ui::toggle(&theme, "toggle-auto-honor", self.settings.auto_honor).on_click(cx.listener(
+                        |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                            this.toggle_auto_honor(cx);
                         },
                     ))),
             )
