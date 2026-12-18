@@ -1933,6 +1933,7 @@ impl AppView {
             // CLI override only affects this run; don't overwrite the saved preference.
             settings.theme = None;
         }
+        let high_frame_rate = settings.high_frame_rate;
 
         let entity = cx.entity();
         let query_focus = cx.focus_handle();
@@ -1952,7 +1953,14 @@ impl AppView {
         let deferred_cmd = cmd_tx.clone();
         let deferred_auto = auto_tx.clone();
         cx.defer(move |cx| {
-            let Some(handle) = crate::mini::open(cx, deferred_quitting, deferred_cmd, deferred_auto, theme_id) else {
+            let Some(handle) = crate::mini::open(
+                cx,
+                deferred_quitting,
+                deferred_cmd,
+                deferred_auto,
+                theme_id,
+                high_frame_rate,
+            ) else {
                 return;
             };
             deferred_entity.update(cx, |view, cx| {
@@ -2758,6 +2766,12 @@ impl AppView {
     fn toggle_tray_on_close(&mut self, cx: &mut Context<Self>) {
         self.settings.tray_on_close = !self.settings.tray_on_close;
         self.tray_on_close.set(self.settings.tray_on_close);
+        crate::settings::save(&self.settings);
+        cx.notify();
+    }
+
+    fn toggle_high_frame_rate(&mut self, cx: &mut Context<Self>) {
+        self.settings.high_frame_rate = !self.settings.high_frame_rate;
         crate::settings::save(&self.settings);
         cx.notify();
     }
@@ -6136,15 +6150,26 @@ impl AppView {
         let has_participants = !m.participant_puuids.is_empty() || self.match_participants.contains_key(&m.game_id);
         let cross_region = self.is_cross_region(&profile.summoner);
         let avg_chip = has_participants.then(|| {
-            if cross_region {
-                self.cross_region_chip(17., 10.5)
+            let (chip, tip) = if cross_region {
+                (self.cross_region_chip(17., 10.5), "跨区玩家暂不查询段位".to_owned())
             } else if avg_loading {
-                self.rank_loading_chip(17.)
+                (self.rank_loading_chip(17.), "正在计算本场十人平均段位（场均）…".to_owned())
             } else if let Some(avg) = &avg_rank {
-                self.rank_chip(avg, 17., 10.5)
+                (
+                    self.rank_chip(avg, 17., 10.5),
+                    format!("本场十名玩家平均段位（场均）：{}", compact_rank_label(avg)),
+                )
             } else {
-                self.rank_chip(&PlayerRank::default(), 17., 10.5)
-            }
+                (
+                    self.rank_chip(&PlayerRank::default(), 17., 10.5),
+                    "本场十名玩家平均段位（场均）：未定级".to_owned(),
+                )
+            };
+            chip.id(("match-avg-rank", m.game_id.unsigned_abs() as usize))
+                .tooltip_show_delay(Duration::from_millis(120))
+                .tooltip(move |_window, cx| {
+                    cx.new(|_| HintTooltip { theme, text: tip.clone() }).into()
+                })
         });
 
         let kda_val = m.kda();
@@ -6316,18 +6341,28 @@ impl AppView {
                 .flex_row()
                 .items_center()
                 .gap(px(5.))
-                .child(div().text_size(px(11.)).text_color(theme.text_subtle()).whitespace_nowrap().child(label))
                 .child(
                     div()
+                        .w(px(24.))
+                        .text_size(px(11.))
+                        .text_color(theme.text_subtle())
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .w(px(42.))
+                        .flex()
+                        .justify_end()
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text())
                         .whitespace_nowrap()
                         .child(value),
                 )
-                .child(div().flex_1())
                 .child(
                     div()
+                        .flex_1()
                         .text_size(px(11.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_muted())
@@ -7592,6 +7627,27 @@ impl AppView {
             _ => "总击杀 —".to_owned(),
         };
         let average_rank = PlayerRank::average(detail.players.iter().filter_map(|p| p.rank.as_ref()));
+        let avg_rank_tip = if cross_region {
+            "跨区玩家暂不查询段位".to_owned()
+        } else {
+            let label = average_rank
+                .as_ref()
+                .map_or_else(|| "未定级".to_owned(), compact_rank_label);
+            format!("本场十名玩家平均段位（场均）：{label}")
+        };
+        let avg_rank_chip = if cross_region {
+            self.cross_region_chip(19., 11.)
+        } else {
+            match &average_rank {
+                Some(rank) => self.rank_chip(rank, 19., 11.),
+                None => self.rank_chip(&PlayerRank::default(), 19., 11.),
+            }
+        }
+        .id(("scoreboard-avg-rank", detail.game_id.unsigned_abs() as usize))
+        .tooltip_show_delay(Duration::from_millis(120))
+        .tooltip(move |_window, cx| {
+            cx.new(|_| HintTooltip { theme, text: avg_rank_tip.clone() }).into()
+        });
         let (mvp_pid, ace_pid) = compute_mvp_ace(detail);
         let mut col = div().p(px(8.)).flex().flex_col().gap(px(6.)).child(
             div()
@@ -7615,15 +7671,8 @@ impl AppView {
                         .child("·")
                         .child(relative_time(detail.created_ms, self.now_ms))
                         .child("·")
-                        .child("平均段位")
-                        .child(if cross_region {
-                            self.cross_region_chip(19., 11.)
-                        } else {
-                            match average_rank {
-                                Some(rank) => self.rank_chip(&rank, 19., 11.),
-                                None => self.rank_chip(&PlayerRank::default(), 19., 11.),
-                            }
-                        }),
+                        .child("场均段位")
+                        .child(avg_rank_chip),
                 )
                 .child(div().text_size(px(11.5)).text_color(theme.text_subtle()).child("点击其他玩家可查看其战绩")),
         );
@@ -11303,6 +11352,41 @@ impl AppView {
                             this.toggle_tray_on_close(cx);
                         },
                     ))),
+            )
+            .child(ui::divider(&theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text())
+                                    .child("高帧率模式"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme.text_subtle())
+                                    .line_height(px(17.))
+                                    .child("解除空闲 / 非焦点帧率限制，并在主窗口激活时持续重绘，滚动与动画更顺滑（会增加少量 GPU / CPU 占用；下次启动完全生效）。"),
+                            ),
+                    )
+                    .child(ui::toggle(&theme, "toggle-high-fps", self.settings.high_frame_rate).on_click(cx.listener(
+                        |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                            this.toggle_high_frame_rate(cx);
+                        },
+                    ))),
             );
 
         let highlights = ["Rust + GPUI 原生渲染", "纯本地 LCU 接口", "不读写游戏内存", "支持 Ctrl+K 快速搜人"];
@@ -11506,6 +11590,9 @@ impl EntityInputHandler for AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        if self.settings.high_frame_rate && window.is_window_active() {
+            window.request_animation_frame();
+        }
         if !self.close_hook_installed {
             self.close_hook_installed = true;
             let quitting = self.quitting.clone();

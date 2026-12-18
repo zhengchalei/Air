@@ -33,6 +33,10 @@ pub struct Settings {
     /// Automatically accept a ready check (auto-accept).
     #[serde(default)]
     pub auto_accept: bool,
+    /// High frame-rate mode: disable idle frame throttles and repaint continuously
+    /// while the main window is active.
+    #[serde(default)]
+    pub high_frame_rate: bool,
     /// Closing the window hides Air to the notification area instead of quitting.
     #[serde(default = "default_true")]
     pub tray_on_close: bool,
@@ -58,6 +62,7 @@ impl Default for Settings {
             version: CURRENT_VERSION,
             theme: None,
             auto_accept: false,
+            high_frame_rate: false,
             tray_on_close: true,
             mini_window: true,
             recent_players: Vec::new(),
@@ -167,6 +172,7 @@ mod tests {
             version: 0,
             theme: Some("starlight".into()),
             auto_accept: false,
+            high_frame_rate: false,
             tray_on_close: true,
             mini_window: true,
             recent_players: Vec::new(),

@@ -8,6 +8,8 @@ mod tray;
 #[cfg(windows)]
 mod winutil;
 
+use std::time::Duration;
+
 use gpui::{
     App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
@@ -59,6 +61,7 @@ fn open_log_file() -> Option<std::fs::File> {
 /// Open the main window and start the event loop. Blocks until the last window closes.
 pub fn run() {
     let options = app::LaunchOptions::from_args();
+    let high_frame_rate = if options.demo { false } else { settings::load().high_frame_rate };
     let mut log_builder = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("warn,air_lcu=info,air_app=info"),
     );
@@ -79,6 +82,9 @@ pub fn run() {
             }),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("air".into()),
+            inactive_frame_interval: if high_frame_rate { None } else { Some(Duration::from_micros(33_333)) },
+            low_power_frame_interval: if high_frame_rate { None } else { Some(Duration::from_micros(33_333)) },
+            thermal_frame_interval: if high_frame_rate { None } else { Some(Duration::from_micros(16_667)) },
             ..Default::default()
         };
         let result = cx.open_window(window_options, |_window, cx| {
