@@ -57,6 +57,18 @@ enum Lane {
     Query,
 }
 
+/// Filter applied to the recent-match lists on the current-game page.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum LiveQueueFilter {
+    /// Follow the queue of the current lobby / champion select / game.
+    #[default]
+    Current,
+    /// Show every recent match of each player.
+    All,
+    /// A specific queue selected from the dropdown.
+    Mode(String),
+}
+
 /// State of one expanded match detail.
 enum DetailState {
     Loading,
@@ -1908,8 +1920,9 @@ pub struct AppView {
     more_matches_loading: bool,
     more_matches_tx: flume::Sender<MoreMatchesMsg>,
     _more_matches_task: Task<()>,
-    /// Live page toggles: filter recent games to current queue; copied summary feedback.
-    live_queue_only: bool,
+    /// Live page recent-match filter (defaults to the current mode) and dropdown state.
+    live_queue_filter: LiveQueueFilter,
+    live_filter_open: bool,
     live_copied: bool,
     /// User-chosen option keys per claim reward ("kind:id" -> selected option keys).
     claim_selections: HashMap<String, Vec<String>>,
@@ -2600,7 +2613,8 @@ impl AppView {
             more_matches_loading: false,
             more_matches_tx,
             _more_matches_task: more_matches_task,
-            live_queue_only: false,
+            live_queue_filter: LiveQueueFilter::Current,
+            live_filter_open: false,
             live_copied: false,
             claim_selections: HashMap::new(),
             mini_custom_open: false,
@@ -9221,22 +9235,113 @@ impl AppView {
                     .child(if self.live_copied { "已复制战绩摘要" } else { "复制战绩摘要" }),
             );
 
-        let queue_toggle = (!game.queue.trim().is_empty()).then(|| {
-            let active = self.live_queue_only;
-            ui::mini_chip(
-                &theme,
-                "live-queue-only",
-                if active { format!("仅看 {}", game.queue) } else { "全部近期战绩".to_owned() },
-                active,
-            )
+        let current_mode_label = if game.queue.trim().is_empty() {
+            "当前模式".to_owned()
+        } else {
+            format!("当前模式 · {}", game.queue.trim())
+        };
+        let mut mode_options: Vec<String> = Vec::new();
+        for player in game.my_team.iter().chain(game.enemy_team.iter()) {
+            for m in &player.matches {
+                let queue = m.queue.trim();
+                if !queue.is_empty()
+                    && queue != game.queue.trim()
+                    && !mode_options.iter().any(|seen| seen == queue)
+                {
+                    mode_options.push(queue.to_owned());
+                }
+            }
+        }
+        mode_options.sort();
+        let mut filter_options: Vec<(LiveQueueFilter, String)> = vec![
+            (LiveQueueFilter::Current, current_mode_label.clone()),
+            (LiveQueueFilter::All, "全部近期战绩".to_owned()),
+        ];
+        for mode in &mode_options {
+            filter_options.push((LiveQueueFilter::Mode(mode.clone()), mode.clone()));
+        }
+        let selected_filter_label = match &self.live_queue_filter {
+            LiveQueueFilter::Current => current_mode_label.clone(),
+            LiveQueueFilter::All => "全部近期战绩".to_owned(),
+            LiveQueueFilter::Mode(mode) => mode.clone(),
+        };
+        let filter_open = self.live_filter_open;
+        let filter_trigger = div()
+            .id("live-filter-trigger")
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
             .h(px(32.))
             .px(px(11.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if filter_open { theme.accent_line() } else { theme.border_strong() })
+            .bg(if filter_open { theme.accent_soft() } else { theme.card_raised() })
+            .cursor_pointer()
+            .hover(move |s| s.bg(theme.wash()))
+            .tooltip_show_delay(Duration::from_millis(150))
+            .tooltip(move |_window, cx| {
+                cx.new(|_| HintTooltip { theme, text: "切换近期战绩筛选模式".to_owned() }).into()
+            })
             .on_click(cx.listener(
                 |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                    this.live_queue_only = !this.live_queue_only;
+                    this.live_filter_open = !this.live_filter_open;
                     cx.notify();
                 },
             ))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if filter_open { theme.accent() } else { theme.text() })
+                    .whitespace_nowrap()
+                    .child(selected_filter_label),
+            )
+            .child(icons::icon(
+                if filter_open { Icon::ChevronUp } else { Icon::ChevronDown },
+                12.,
+                if filter_open { theme.accent() } else { theme.text_muted() },
+            ));
+        let filter_menu = filter_open.then(|| {
+            let mut card = ui::card(&theme).w(px(220.)).p(px(6.)).flex().flex_col().gap(px(2.));
+            for (index, (filter, label)) in filter_options.iter().enumerate() {
+                let selected = self.live_queue_filter == *filter;
+                let filter_click = filter.clone();
+                card = card.child(
+                    div()
+                        .id(("live-filter-option", index))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .h(px(30.))
+                        .px(px(9.))
+                        .rounded(px(7.))
+                        .bg(if selected { theme.accent_soft() } else { with_alpha(0x000000, 0.0) })
+                        .cursor_pointer()
+                        .hover(move |s| if selected { s } else { s.bg(theme.wash()) })
+                        .on_click(cx.listener(
+                            move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                                this.live_queue_filter = filter_click.clone();
+                                this.live_filter_open = false;
+                                cx.notify();
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                .text_color(if selected { theme.accent() } else { theme.text_muted() })
+                                .whitespace_nowrap()
+                                .child(label.clone()),
+                        )
+                        .children(selected.then(|| icons::icon(Icon::Check, 12., theme.accent()))),
+                );
+            }
+            div().w_full().flex().justify_end().child(card).into_any_element()
         });
 
         // Team balance comparison strip when both sides have visible recent form
@@ -9328,7 +9433,7 @@ impl AppView {
                             )
                             .child(div().text_size(px(12.5)).text_color(theme.text_subtle()).child(detail_line)),
                     )
-                    .children(queue_toggle)
+                    .child(filter_trigger)
                     .child(copy_btn)
                     .child(ui::button(&theme, "live-refresh", refresh_label, false).h(px(32.)).on_click(cx.listener(
                         |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
@@ -9338,8 +9443,12 @@ impl AppView {
             )
             .children(matchup_bar);
 
-        let queue_filter = self.live_queue_only.then_some(game.queue.as_str()).filter(|q| !q.trim().is_empty());
-        let mut col = div().flex().flex_col().gap(px(10.)).child(header);
+        let queue_filter: Option<&str> = match &self.live_queue_filter {
+            LiveQueueFilter::Current => Some(game.queue.as_str()).filter(|q| !q.trim().is_empty()),
+            LiveQueueFilter::All => None,
+            LiveQueueFilter::Mode(mode) => Some(mode.as_str()),
+        };
+        let mut col = div().flex().flex_col().gap(px(10.)).child(header).children(filter_menu);
         match kind {
             "Lobby" => {
                 col = col.child(self.live_room_section(&game.my_team, queue_filter, live_scale, list_max_h, cx));
