@@ -1,0 +1,20 @@
+[package]
+name = "air-lcu"
+description = "LCU (League Client Update) discovery, REST client and domain models. No UI dependencies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+flume.workspace = true
+thiserror.workspace = true
+log.workspace = true
+tungstenite.workspace = true
+native-tls.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

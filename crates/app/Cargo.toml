@@ -1,0 +1,35 @@
+[package]
+name = "air-app"
+description = "Air: a lightweight League of Legends companion client."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+name = "air_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "air"
+path = "src/main.rs"
+
+[dependencies]
+air-lcu.workspace = true
+air-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+flume.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger.workspace = true
+parking_lot.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+raw-window-handle.workspace = true
+
+[build-dependencies]
+embed-resource = "3.0"
