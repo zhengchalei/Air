@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use air_lcu::assets;
-use air_lcu::mock::relative_time;
+use air_lcu::mock::{self, relative_time};
 use air_lcu::{
     AugmentInfo, ClaimOutcome, ClaimOverview, ClaimableReward, ItemInfo, LcuClient, LiveGameInfo, LivePlayer,
     MatchDetail, MatchPlayer, MatchSummary, MatchTeam, PlayerRank, RankedEntry, ServiceCmd, Snapshot, SpellInfo,
@@ -566,6 +566,8 @@ pub struct LaunchOptions {
     pub theme: Option<ThemeId>,
     pub page: Option<Page>,
     pub search: Option<String>,
+    /// Offline demo mode: show bundled sample data instead of the live client.
+    pub demo: bool,
 }
 
 impl LaunchOptions {
@@ -585,6 +587,8 @@ impl LaunchOptions {
                 options.search = Some(value.to_owned());
             } else if arg == "--search" {
                 options.search = args.next();
+            } else if arg == "--demo" {
+                options.demo = true;
             }
         }
         options
@@ -1300,6 +1304,79 @@ fn split_display_name(display: &str) -> (String, String) {
     }
 }
 
+fn demo_icons_for(
+    summoner: &Summoner,
+    matches: &[MatchSummary],
+) -> (Option<PathBuf>, HashMap<u32, PathBuf>) {
+    let _ = assets::ensure_profile_icon(summoner.profile_icon_id, None);
+    let mut champion_icons = HashMap::new();
+    for m in matches {
+        for &item in &m.items {
+            if item > 0 {
+                let _ = assets::ensure_item_icon(item, None);
+            }
+        }
+        for spell in [m.spell1, m.spell2] {
+            if spell > 0 {
+                let _ = assets::ensure_spell_icon(spell, None);
+            }
+        }
+        if m.champion_id > 0 && !champion_icons.contains_key(&m.champion_id) {
+            if let Some(path) = assets::ensure_champion_icon(m.champion_id, None) {
+                champion_icons.insert(m.champion_id, path);
+            }
+        }
+    }
+    (assets::existing_profile_icon(summoner.profile_icon_id), champion_icons)
+}
+
+/// Build the offline `--demo` snapshot from bundled sample data.
+fn demo_snapshot() -> Snapshot {
+    let mut summoner = mock::demo_summoner();
+    summoner.server = "TENCENT_NJ100".to_owned();
+    let matches = mock::demo_matches();
+    let (profile_icon, champion_icons) = demo_icons_for(&summoner, &matches);
+    let info = air_lcu::ClientInfo {
+        port: 0,
+        token: "demo".to_owned(),
+        pid: 0,
+        source: air_lcu::DiscoverySource::Env,
+    };
+    Snapshot {
+        origin: air_lcu::Origin::Live,
+        info: Some(info),
+        summoner,
+        platform_id: "NJ100".to_owned(),
+        phase: "None".to_owned(),
+        matches,
+        note: String::new(),
+        ws_connected: false,
+        auto_accept: false,
+        action_note: String::new(),
+        profile_icon,
+        champion_icons,
+        champ_select: None,
+        champ_live: None,
+        live_game: None,
+        ready_check: None,
+        ranked: mock::demo_ranked(),
+    }
+}
+
+fn demo_player_profile(puuid: &str) -> Option<PlayerProfile> {
+    let mut player = mock::demo_player(puuid)?;
+    player.summoner.server = "TENCENT_NJ100".to_owned();
+    let (profile_icon, champion_icons) = demo_icons_for(&player.summoner, &player.matches);
+    Some(PlayerProfile {
+        summoner: player.summoner,
+        ranked: player.ranked,
+        matches: player.matches,
+        profile_icon,
+        champion_icons,
+        sgp_matches: false,
+    })
+}
+
 fn load_detail(
     game_id: i64,
     owner_puuid: &str,
@@ -1712,6 +1789,8 @@ fn run_player_load(
 pub struct AppView {
     theme_id: ThemeId,
     theme: Theme,
+    /// True while running the built-in offline demo (`--demo`).
+    demo: bool,
     page: Page,
     snapshot: Option<Snapshot>,
     now_ms: i64,
@@ -1844,7 +1923,8 @@ pub struct AppView {
 
 impl AppView {
     pub fn new(cx: &mut Context<Self>, options: LaunchOptions) -> Self {
-        let mut settings = crate::settings::load();
+        let demo = options.demo;
+        let mut settings = if demo { Settings::default() } else { crate::settings::load() };
         let theme_id = options
             .theme
             .or_else(|| settings.theme.as_deref().and_then(ThemeId::from_key))
@@ -1884,6 +1964,9 @@ impl AppView {
         let events_task = cx.spawn(async move |this, cx| {
             while let Ok(snapshot) = snapshot_rx.recv_async().await {
                 let result = this.update(cx, |view, cx| {
+                    if view.demo {
+                        return;
+                    }
                     let puuid = snapshot.summoner.puuid.clone();
                     let connected = snapshot.connected();
                     view.snapshot = Some(snapshot);
@@ -2039,7 +2122,9 @@ impl AppView {
                             entry.icon_id = icon_id;
                             entry.server = server;
                         }
-                        crate::settings::save(&view.settings);
+                        if !view.demo {
+                            crate::settings::save(&view.settings);
+                        }
                     }
                 });
                 if result.is_err() {
@@ -2433,6 +2518,7 @@ impl AppView {
         let mut view = Self {
             theme_id,
             theme: ThemeId::palette(theme_id),
+            demo,
             page: options.page.unwrap_or(Page::Home),
             snapshot: None,
             now_ms: now_ms(),
@@ -2521,6 +2607,11 @@ impl AppView {
             cache_note: None,
             _worker: worker,
         };
+        if view.demo {
+            view.snapshot = Some(demo_snapshot());
+            view.home_owner = "demo-puuid".to_owned();
+            view.warm_demo_assets();
+        }
         if let Some(text) = options.search {
             view.query_cursor = text.chars().count();
             view.query_input = text;
@@ -2734,6 +2825,21 @@ impl AppView {
         self.snapshot.as_ref().is_some_and(Snapshot::connected)
     }
 
+    /// Pre-fetch demo avatar / augment icons in the background.
+    fn warm_demo_assets(&self) {
+        std::thread::Builder::new()
+            .name("air-demo-assets".to_owned())
+            .spawn(|| {
+                for member in mock::demo_roster() {
+                    let _ = assets::ensure_profile_icon(member.profile_icon_id, None);
+                }
+                for (_, info) in mock::demo_augment_catalog() {
+                    let _ = assets::ensure_augment_icon(info.id, &info.icon_path, None);
+                }
+            })
+            .ok();
+    }
+
     /// PUUID of the local account; empty while disconnected.
     fn self_puuid(&self) -> String {
         self.snapshot
@@ -2826,7 +2932,7 @@ impl AppView {
 
     /// Fetch the next 30 older matches for the given lane (Home or active Query tab).
     fn load_more_matches(&mut self, lane: Lane, cx: &mut Context<Self>) {
-        if self.more_matches_loading {
+        if self.demo || self.more_matches_loading {
             return;
         }
         let Some(info) = self.snapshot.as_ref().filter(|s| s.connected()).and_then(|s| s.info.clone()) else {
@@ -3052,7 +3158,7 @@ impl AppView {
     /// Fetch match details in the background to fill team damage / gold totals
     /// for the "近期分析" shares; the match list only carries our own row.
     fn request_analysis_for_matches(&mut self, matches: &[MatchSummary], owner_puuid: &str) {
-        if !self.connected() {
+        if self.demo || !self.connected() {
             return;
         }
         let Some(info) = self.snapshot.as_ref().filter(|s| s.connected()).and_then(|s| s.info.clone()) else {
@@ -3118,7 +3224,7 @@ impl AppView {
 
     /// Fetch missing item & spell icons used by match-card rows in the background.
     fn prefetch_item_icons(&mut self, matches: &[MatchSummary]) {
-        if !self.connected() {
+        if self.demo || !self.connected() {
             return;
         }
         let mut missing_items: Vec<u32> = Vec::new();
@@ -3339,6 +3445,23 @@ impl AppView {
             state.details.insert(game_id, DetailState::Loading);
         }
         cx.notify();
+        if self.demo {
+            let mut loaded = mock::demo_detail_for(game_id, &owner);
+            if let Some(detail) = loaded.as_mut() {
+                detail.timeline = Some(mock::demo_timeline_for(detail));
+                air_lcu::catalogs::enrich_detail(detail, None);
+            }
+            let state = self.list_mut(lane);
+            state.details.insert(
+                game_id,
+                match loaded {
+                    Some(detail) => DetailState::Loaded(detail),
+                    None => DetailState::Failed("演示数据中没有该对局".to_owned()),
+                },
+            );
+            cx.notify();
+            return;
+        }
         let snapshot = self.snapshot.clone();
         let tx = self.detail_tx.clone();
         std::thread::Builder::new()
@@ -3375,6 +3498,30 @@ impl AppView {
 
     /// Run a validated query on its own thread; `search_seq` is already bumped.
     fn spawn_search(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.demo {
+            let list = mock::demo_search(&query);
+            for player in &list {
+                let _ = assets::ensure_profile_icon(player.profile_icon_id, None);
+            }
+            match list.len() {
+                0 => {
+                    self.search_state = SearchState::Empty;
+                    self.query_show_results = true;
+                }
+                1 => {
+                    let candidate = list[0].clone();
+                    self.search_state = SearchState::Done(list);
+                    self.query_show_results = false;
+                    self.open_query_player(candidate, cx);
+                }
+                _ => {
+                    self.search_state = SearchState::Done(list);
+                    self.query_show_results = true;
+                }
+            }
+            cx.notify();
+            return;
+        }
         let seq = self.search_seq;
         let snapshot = self.snapshot.clone();
         let server_choice = self.query_server.clone();
@@ -3409,6 +3556,14 @@ impl AppView {
 
     /// Spawn the background load for one player tab.
     fn spawn_player_load(&mut self, puuid: &str, display: &str, server: &str) {
+        if self.demo {
+            let tx = self.player_tx.clone();
+            let load_puuid = puuid.to_owned();
+            let result = demo_player_profile(&load_puuid)
+                .ok_or_else(|| "演示模式中没有该玩家".to_owned());
+            let _ = tx.send(PlayerMsg { puuid: load_puuid, result });
+            return;
+        }
         let snapshot = self.snapshot.clone();
         let tx = self.player_tx.clone();
         let load_puuid = puuid.to_owned();
@@ -3505,7 +3660,9 @@ impl AppView {
             icon_id: icon_id.unwrap_or(0),
             server: server.clone(),
         });
-        crate::settings::save(&self.settings);
+        if !self.demo {
+            crate::settings::save(&self.settings);
+        }
         cx.notify();
         if need_spawn {
             self.spawn_player_load(&puuid, display, &server);
@@ -5801,6 +5958,9 @@ impl AppView {
     /// Requests ranks for every participant of the given matches that is not
     /// cached yet.
     fn request_ranks_for_matches(&mut self, matches: &[MatchSummary], cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
         let mut puuids: Vec<String> = Vec::new();
         for m in matches {
             puuids.extend(m.participant_puuids.iter().cloned());
@@ -5843,6 +6003,9 @@ impl AppView {
     /// Known rank of a participant: deterministic demo ranks offline, the
     /// background cache while connected (None while still loading).
     fn rank_for_puuid(&self, puuid: &str) -> Option<PlayerRank> {
+        if self.demo {
+            return Some(mock::demo_player_rank(puuid));
+        }
         self.connected().then(|| self.rank_cache.get(puuid).cloned()).flatten()
     }
 
