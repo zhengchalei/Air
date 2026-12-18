@@ -1933,7 +1933,6 @@ impl AppView {
             // CLI override only affects this run; don't overwrite the saved preference.
             settings.theme = None;
         }
-        let high_frame_rate = settings.high_frame_rate;
 
         let entity = cx.entity();
         let query_focus = cx.focus_handle();
@@ -1953,14 +1952,7 @@ impl AppView {
         let deferred_cmd = cmd_tx.clone();
         let deferred_auto = auto_tx.clone();
         cx.defer(move |cx| {
-            let Some(handle) = crate::mini::open(
-                cx,
-                deferred_quitting,
-                deferred_cmd,
-                deferred_auto,
-                theme_id,
-                high_frame_rate,
-            ) else {
+            let Some(handle) = crate::mini::open(cx, deferred_quitting, deferred_cmd, deferred_auto, theme_id) else {
                 return;
             };
             deferred_entity.update(cx, |view, cx| {
@@ -2766,12 +2758,6 @@ impl AppView {
     fn toggle_tray_on_close(&mut self, cx: &mut Context<Self>) {
         self.settings.tray_on_close = !self.settings.tray_on_close;
         self.tray_on_close.set(self.settings.tray_on_close);
-        crate::settings::save(&self.settings);
-        cx.notify();
-    }
-
-    fn toggle_high_frame_rate(&mut self, cx: &mut Context<Self>) {
-        self.settings.high_frame_rate = !self.settings.high_frame_rate;
         crate::settings::save(&self.settings);
         cx.notify();
     }
@@ -11352,41 +11338,6 @@ impl AppView {
                             this.toggle_tray_on_close(cx);
                         },
                     ))),
-            )
-            .child(ui::divider(&theme))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text())
-                                    .child("高帧率模式"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme.text_subtle())
-                                    .line_height(px(17.))
-                                    .child("解除空闲 / 非焦点帧率限制，并在主窗口激活时持续重绘，滚动与动画更顺滑（会增加少量 GPU / CPU 占用；下次启动完全生效）。"),
-                            ),
-                    )
-                    .child(ui::toggle(&theme, "toggle-high-fps", self.settings.high_frame_rate).on_click(cx.listener(
-                        |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                            this.toggle_high_frame_rate(cx);
-                        },
-                    ))),
             );
 
         let highlights = ["Rust + GPUI 原生渲染", "纯本地 LCU 接口", "不读写游戏内存", "支持 Ctrl+K 快速搜人"];
@@ -11590,7 +11541,9 @@ impl EntityInputHandler for AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        if self.settings.high_frame_rate && window.is_window_active() {
+        // High frame-rate rendering is always on: keep redrawing while the
+        // main window is active so scrolling and animations stay smooth.
+        if window.is_window_active() {
             window.request_animation_frame();
         }
         if !self.close_hook_installed {

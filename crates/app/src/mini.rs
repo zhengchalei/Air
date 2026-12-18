@@ -42,7 +42,6 @@ pub fn open(
     cmd_tx: flume::Sender<ServiceCmd>,
     auto_tx: flume::Sender<bool>,
     initial_theme: ThemeId,
-    high_frame_rate: bool,
 ) -> Option<WindowHandle<MiniView>> {
     let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(340.), px(600.)) };
     let options = WindowOptions {
@@ -59,9 +58,9 @@ pub fn open(
         show: false,
         is_resizable: false,
         is_minimizable: false,
-        inactive_frame_interval: if high_frame_rate { None } else { Some(Duration::from_micros(33_333)) },
-        low_power_frame_interval: if high_frame_rate { None } else { Some(Duration::from_micros(33_333)) },
-        thermal_frame_interval: if high_frame_rate { None } else { Some(Duration::from_micros(16_667)) },
+        inactive_frame_interval: None,
+        low_power_frame_interval: None,
+        thermal_frame_interval: None,
         ..Default::default()
     };
     let result = cx.open_window(options, move |window, cx| {
